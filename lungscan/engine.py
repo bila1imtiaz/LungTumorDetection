@@ -1,4 +1,4 @@
-"""End-to-end analysis of one chest X-ray: load -> lungs -> tumour -> severity."""
+"""End-to-end analysis of one chest X-ray: load -> lungs -> tumour -> outline -> severity."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -8,7 +8,7 @@ from typing import Callable
 import cv2
 import numpy as np
 
-from . import lungs, nodules, ranking
+from . import detector, lungs, nodules
 
 ASSETS = Path(__file__).parent / "assets"
 IMAGE_TYPES = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".dcm")
@@ -18,13 +18,12 @@ IMAGE_TYPES = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".dcm")
 MODERATE_FROM = 1.0
 SEVERE_FROM = 4.0
 
-# Automatic findings: how many to list, and the score from which one is measured.
+# Automatic findings: how many to list, and the lowest score worth listing.
 MAX_SHOWN = 3
-REPORT_FROM = 0.5
+SHOW_FROM = 0.15
 
-# Hand-marked spots scoring below this get a caution. On training X-rays this catches 70 % of
-# random spots in healthy lungs, but also 30 % of real tumours, so it must not reject anything.
-WEAK_MARK = 0.03
+# Hand-marked spots where the tumour map stays below this get a caution.
+WEAK_MARK = 0.05
 
 
 class ImageError(Exception):
@@ -73,7 +72,7 @@ class Analysis:
     xray: XRay
     lung: np.ndarray
     ctx: nodules.Context
-    pool: tuple = ()              # every candidate: (blobs, measurements, pixel windows)
+    detection: detector.Detection | None = None
     lesions: list[Lesion] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -152,87 +151,51 @@ def _lesion(a: Analysis, pts: np.ndarray, score: float, source: str) -> Lesion:
     return Lesion(full, score, source, *_locate(a, full))
 
 
-def _describe(ctx: nodules.Context, cands: list) -> tuple[tuple, list[np.ndarray]]:
-    """((blobs, measurements, pixel windows), outlines) of all measurable candidates."""
-    kept, base, outlines = [], [], []
-    for c, o in zip(cands, nodules.trace_outlines(ctx, cands)):
-        f = nodules.describe(ctx, c, o)
-        if f is not None:
-            kept.append(c)
-            base.append(f)
-            outlines.append(o[0])
-    if not kept:
-        return (), []
-    return (np.array(kept), np.array(base), nodules.sample_patches(ctx, kept)), outlines
-
-
-def rank_candidates(ctx: nodules.Context) -> tuple[list[tuple[float, np.ndarray]], tuple]:
-    """Distinct candidates as (suspicion, outline in DxD coordinates), best first, and the pool."""
-    pool, outlines = _describe(ctx, nodules.find_candidates(ctx))
-    if not pool:
-        return [], ()
-    scores, chosen = np.clip(ranking.suspicion(*pool), 1e-9, 1 - 1e-9), []
-    for i in np.argsort(-scores):
-        c = pool[0][i]
-        if all(np.hypot(c[1] - k[1], c[2] - k[2]) > 0.8 * max(c[3], k[3]) for k in pool[0][chosen]):
-            chosen.append(i)
-    # The best score tends to go to an outline that is too tight. Of all outlines at the same
-    # spot that score nearly as well, the largest matches the radiologists best.
-    c, odds = pool[0], np.log(scores / (1 - scores))
-    areas = np.array([cv2.contourArea(o.astype(np.float32)) for o in outlines])
-    found = []
-    for i in chosen:
-        near = np.hypot(c[:, 1] - c[i, 1], c[:, 2] - c[i, 2]) < 0.8 * np.maximum(c[:, 3], c[i, 3])
-        alike = near & (np.abs(np.log(c[:, 3] / c[i, 3])) < 1.1) & (odds >= odds[i] - 1)
-        found.append((float(scores[i]), outlines[int(np.argmax(np.where(alike, areas, 0)))]))
-    return found, pool
+def _outline(a: Analysis, x: float, y: float, radius: float) -> np.ndarray:
+    """Border of the structure at (x, y), all in full-resolution pixels; result in DxD pixels."""
+    h, w = a.lung.shape
+    k = nodules.D / np.array([w, h])
+    centre = np.clip(np.array([x, y]) * k, 0, nodules.D - 1)
+    return nodules.trace_outlines(a.ctx, [(1.0, *centre, max(radius * float(np.sqrt(k.prod())), 3.0))])[0][0]
 
 
 def analyse(xray: XRay, progress: Callable[[str], None] = lambda s: None) -> Analysis:
     progress("Finding the lungs")
     lung = lungs.segment_lungs(xray.gray)
-    share = float(lung.mean())
     parts = cv2.connectedComponents(lung)[0] - 1
-    if share < 0.06 or parts == 0:
+    if float(lung.mean()) < 0.06 or parts == 0:
         raise ImageError("No lungs were found. Open a frontal (front or back view) chest X-ray.")
-    progress("Enhancing contrast")
-    ctx = nodules.Context(xray.gray, lung)
-    a = Analysis(xray, lung, ctx)
+    a = Analysis(xray, lung, nodules.Context(xray.gray, lung))
+    progress("Searching for tumours")
+    a.detection = d = detector.detect(xray.gray, lung)
+    if d.unusual:
+        a.warnings.append("This image does not look like a standard adult chest X-ray. Do not rely on the result.")
     if parts < 2:
         a.warnings.append("Only one lung was found, so the lung area may be too small.")
-    progress("Searching for tumours")
-    ranked, a.pool = rank_candidates(ctx)
     progress("Measuring")
-    for s, p in ranked[:MAX_SHOWN]:
-        if s < float(ranking.model()["show_from"]):
-            break
-        les = _lesion(a, p, s, "auto")
-        les.included = s >= REPORT_FROM
-        a.lesions.append(les)
+    for i, f in enumerate(d.findings[:MAX_SHOWN]):
+        reported = d.suspicious and (i == 0 or f.score >= 0.5)
+        if reported or f.score >= SHOW_FROM:
+            a.lesions.append(_lesion(a, _outline(a, f.x, f.y, f.radius), f.score, "auto"))
+            a.lesions[-1].included = reported
     return a
 
 
 def outline_at(a: Analysis, x: float, y: float, radius: float | None = None) -> Lesion:
     """Guided mode: outline the structure at a marked spot (full-resolution coordinates)."""
     h, w = a.lung.shape
-    dx = float(np.clip(x * nodules.D / w, 0, nodules.D - 1))
-    dy = float(np.clip(y * nodules.D / h, 0, nodules.D - 1))
-    if radius and radius * nodules.D / w >= 3:
-        cands = [(1.0, dx, dy, radius * nodules.D / w)]
-    else:
-        ix, iy = int(dx), int(dy)
-        s = max(nodules.SIGMAS, key=lambda q: a.ctx.log[q][iy, ix])
-        cands = [(1.0, dx, dy, s * 1.414)]
-    outline = nodules.trace_outlines(a.ctx, cands)[0]
-    near = min(nodules.SIGMAS, key=lambda q: abs(q * 1.414 - cands[0][3]))
-    cand = (float(a.ctx.log[near][int(dy), int(dx)]), *cands[0][1:])
-    f, score = nodules.describe(a.ctx, cand, outline), 0.0
-    if f is not None and a.pool:
-        # Scored next to the automatic candidates, because the score is relative to the X-ray.
-        blobs, base, patches = a.pool
-        score = float(ranking.suspicion(np.vstack([blobs, cand]), np.vstack([base, f]),
-                                        np.concatenate([patches, nodules.sample_patches(a.ctx, [cand])]))[-1])
-    return _lesion(a, outline[0], score, "manual")
+    x, y = float(np.clip(x, 0, w - 1)), float(np.clip(y, 0, h - 1))
+    if not radius:
+        ix, iy = int(x * nodules.D / w), int(y * nodules.D / h)
+        radius = max(nodules.SIGMAS, key=lambda q: a.ctx.log[q][iy, ix]) * 1.414 * w / nodules.D
+    score = 0.0
+    if a.detection:
+        bx, by, side = a.detection.box
+        n = detector.GRID
+        c, r = int((x - bx) * n / side), int((y - by) * n / side)
+        if 0 <= c < n and 0 <= r < n:
+            score = float(a.detection.heat[max(r - 1, 0):r + 2, max(c - 1, 0):c + 2].max())
+    return _lesion(a, _outline(a, x, y, radius), score, "manual")
 
 
 # ------------------------------------------------------------------ measuring
@@ -288,16 +251,15 @@ def stages(a: Analysis) -> list[tuple[str, str, np.ndarray]]:
     size = nodules.D
     g = cv2.resize(a.xray.gray, (size, size), interpolation=cv2.INTER_AREA)
     lung = a.ctx.lung
-    zone = a.ctx.zone > 0
     masked = rgb(enhanced(g))
     masked[lung == 0] = masked[lung == 0] // 5
     cs, _ = cv2.findContours(lung, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     cv2.drawContours(masked, cs, -1, (94, 196, 214), 2, cv2.LINE_AA)
-    flat = rgb(np.where(zone, np.clip((a.ctx.norm + 2.5) * 51, 0, 255), 0).astype(np.uint8))
-    best = np.max([v for v in a.ctx.log.values()], 0)
-    heat = cv2.applyColorMap((np.clip(best / 6, 0, 1) * 255).astype(np.uint8), cv2.COLORMAP_INFERNO)
-    heat = cv2.cvtColor(heat, cv2.COLOR_BGR2RGB)
-    heat[~zone] = 0
+    d = a.detection
+    view = rgb(cv2.resize(d.view, (size, size), interpolation=cv2.INTER_AREA))
+    hot = cv2.resize(d.heat, (size, size), interpolation=cv2.INTER_CUBIC).clip(0, 1)
+    colour = cv2.cvtColor(cv2.applyColorMap((hot * 255).astype(np.uint8), cv2.COLORMAP_INFERNO), cv2.COLOR_BGR2RGB)
+    heat = np.maximum((view * 0.45).astype(np.uint8), colour)
     final = rgb(g)
     scale = np.array([size / a.lung.shape[1], size / a.lung.shape[0]])
     for l in a.lesions:
@@ -307,7 +269,7 @@ def stages(a: Analysis) -> list[tuple[str, str, np.ndarray]]:
         ("Original", "Input converted to 8-bit grayscale.", rgb(g)),
         ("Contrast enhancement", "CLAHE: histogram equalisation in small tiles.", rgb(enhanced(g))),
         ("Lung segmentation", "Reference lungs aligned by affine and optical-flow registration.", masked),
-        ("Background removal", "Local mean and normal border brightness subtracted.", flat),
-        ("Blob detection", "Difference of Gaussians at 7 sizes. Bright means tumour-like.", heat),
+        ("Lung close-up", "The lung region, enlarged for the neural network.", view),
+        ("AI tumour map", "A neural network marks tumour-like spots. Bright means likely.", heat),
         ("Tumour outline", "Best closed edge, found by dynamic programming.", final),
     ]

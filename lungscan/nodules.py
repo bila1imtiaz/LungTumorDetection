@@ -1,9 +1,8 @@
-"""Tumour candidate detection, outlining and measurement (classical DIP).
+"""Tumour outlining (classical image processing).
 
-Detection : multi-scale blob filter (difference of Gaussians, approximating the
-            Laplacian of Gaussian) on a contrast-normalised lung.
-Outline   : closed minimum-cost path in polar coordinates (dynamic programming).
-Ranking   : see ranking.py, which uses the measurements and pixel windows made here.
+The detector gives a rough centre and radius. The border is then the closed
+minimum-cost path around that centre in polar coordinates (dynamic programming),
+where cost is low on edges that get darker outwards.
 """
 from __future__ import annotations
 
@@ -13,10 +12,6 @@ import numpy as np
 D = 512                                  # working resolution of this stage
 SIGMAS = (3.0, 4.2, 6.0, 8.5, 12.0, 17.0, 24.0)
 N_ANGLES, N_RADII = 72, 40
-FEATURES = ("log_response", "log_radius", "contrast", "edge_strength", "edge_uniformity",
-            "circularity", "convergence", "ridge", "inner_std", "symmetry",
-            "wall_distance", "height", "centrality", "rel_brightness", "scale_peak",
-            "coverage")
 
 
 def lung_blur(img: np.ndarray, weight: np.ndarray, sigma: float) -> np.ndarray:
@@ -70,7 +65,7 @@ def flatten_borders(img: np.ndarray, zone: np.ndarray, reach: int = 44) -> np.nd
 
 
 class Context:
-    """Images shared by all candidates of one X-ray (all DxD)."""
+    """Filtered versions of one X-ray (all DxD)."""
 
     def __init__(self, gray: np.ndarray, lung: np.ndarray):
         g = cv2.resize(gray, (D, D), interpolation=cv2.INTER_AREA)
@@ -87,34 +82,16 @@ class Context:
         self.smooth = cv2.GaussianBlur(self.gray, (0, 0), 1.5)
         self.gx = cv2.Sobel(self.smooth, cv2.CV_32F, 1, 0) / 8
         self.gy = cv2.Sobel(self.smooth, cv2.CV_32F, 0, 1) / 8
-        self.dist = cv2.distanceTransform(self.lung, cv2.DIST_L2, 5)
         xs = np.where(self.lung.any(0))[0]
         ys = np.where(self.lung.any(1))[0]
         self.box = (xs[0], xs[-1], ys[0], ys[-1]) if xs.size else (0, D - 1, 0, D - 1)
-        # Mirror about the midline between the lungs, for left/right comparison.
-        mid = (self.box[0] + self.box[1]) / 2
-        flip = np.float32([[-1, 0, 2 * mid], [0, 1, 0]])
-        base = cv2.GaussianBlur(self.norm, (0, 0), 5)
-        self.asym = base - cv2.warpAffine(base, flip, (D, D), borderMode=cv2.BORDER_REPLICATE)
-        # Difference of Gaussians (approximates LoG); z-scored so scales are comparable.
+        # Difference of Gaussians per size: tells how large the structure at a clicked spot is.
         self.log = {}
         for s in SIGMAS:
             dog = lung_blur(self.norm, w, s) - lung_blur(self.norm, w, 1.6 * s)
             vals = dog[self.lung > 0]
             spread = 1.4826 * np.median(np.abs(vals - np.median(vals))) if vals.size else 1.0
             self.log[s] = dog / (spread + 1e-3) * w
-
-
-def find_candidates(ctx: Context, per_scale: int = 16) -> list[tuple[float, float, float, float]]:
-    """Return (response, x, y, radius): the strongest blobs of every size band."""
-    kept: list = []
-    for s, resp in ctx.log.items():
-        k = 2 * int(round(s)) + 1
-        peak = (resp >= cv2.dilate(resp, np.ones((k, k), np.uint8))) & (resp > 0.8) & (ctx.zone > 0)
-        found = sorted(((float(resp[y, x]), float(x), float(y), s * 1.414)
-                        for y, x in zip(*np.nonzero(peak))), reverse=True)
-        kept += found[:per_scale]
-    return sorted(kept, reverse=True)
 
 
 _ANG = np.linspace(0, 2 * np.pi, N_ANGLES, endpoint=False, dtype=np.float32)
@@ -168,93 +145,3 @@ def trace_outlines(ctx: Context, cands: list) -> list[tuple[np.ndarray, np.ndarr
         pts = np.stack([x[j, 0, 0] + _COS[:, 0] * rr, y[j, 0, 0] + _SIN[:, 0] * rr], 1)
         results.append((pts, rr, inward[j, np.arange(N_ANGLES), path[j]]))
     return results
-
-
-def describe(ctx: Context, cand: tuple, outline: tuple) -> np.ndarray | None:
-    """Feature vector (see FEATURES) of one candidate and its traced outline."""
-    resp, x, y, r = cand
-    pts, rr, edge = outline
-    rm = float(rr.mean())
-    pad = int(2.0 * rr.max()) + 3
-    x0, x1 = max(int(x) - pad, 0), min(int(x) + pad + 1, D)
-    y0, y1 = max(int(y) - pad, 0), min(int(y) + pad + 1, D)
-    region = np.zeros((y1 - y0, x1 - x0), np.uint8)
-    cv2.fillPoly(region, [np.round(pts - (x0, y0)).astype(np.int32)], 1)
-    k = 2 * max(2, int(0.45 * rm)) + 1
-    ring = cv2.dilate(region, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))) - region
-    lung = ctx.zone[y0:y1, x0:x1]
-    sub = ctx.gray[y0:y1, x0:x1]
-    nrm = ctx.norm[y0:y1, x0:x1]
-    inn, out = region > 0, (ring > 0) & (lung > 0)
-    if out.sum() < 5:
-        out = ring > 0
-    if not inn.any() or not out.any():
-        return None
-    area = cv2.contourArea(pts.astype(np.float32))
-    per = cv2.arcLength(pts.astype(np.float32), True)
-    gx, gy = ctx.gx[y0:y1, x0:x1], ctx.gy[y0:y1, x0:x1]
-    mag = np.hypot(gx, gy) + 1e-3
-    yy, xx = np.mgrid[y0:y1, x0:x1]
-    dx, dy = xx - x, yy - y
-    dd = np.hypot(dx, dy) + 1e-3
-    conv = -(gx * dx + gy * dy) / (mag * dd)
-    near = inn | out
-    # Structure tensor: ribs/vessels have one dominant direction, tumours do not.
-    a, b, c = (gx * gx)[near].mean(), (gy * gy)[near].mean(), (gx * gy)[near].mean()
-    ridge = np.hypot(a - b, 2 * c) / (a + b + 1e-6)
-    s = min(SIGMAS, key=lambda q: abs(q * 1.414 - r))
-    i = SIGMAS.index(s)
-    ix, iy = int(x), int(y)
-    neigh = [ctx.log[SIGMAS[j]][iy, ix] for j in (i - 1, i + 1) if 0 <= j < len(SIGMAS)]
-    bx0, bx1, by0, by1 = ctx.box
-    f = np.array([
-        resp,
-        np.log(rm),
-        float(nrm[inn].mean() - nrm[out].mean()),
-        float(edge.mean()) / 5,
-        float((edge > 0.3 * abs(edge.mean())).mean()),
-        4 * np.pi * area / (per * per + 1e-6),
-        float(conv[near].mean()),
-        float(ridge),
-        float(sub[inn].std()) / 20,
-        float(ctx.asym[iy, ix]),
-        min(float(ctx.dist[iy, ix]) / 40, 2.0),
-        (y - by0) / max(by1 - by0, 1),
-        abs(x - (bx0 + bx1) / 2) / max((bx1 - bx0) / 2, 1),
-        float(sub[inn].mean()) / 100,
-        resp - max(neigh),
-        float((lung[inn] > 0).mean()),
-    ], np.float32)
-    return f
-
-
-PATCH = 20                               # samples per side
-CONTEXT = 72                             # half-width of the fixed-size context window
-
-
-def sample_patches(ctx: Context, cands: list) -> np.ndarray:
-    """Four PATCH x PATCH views of every candidate, shape (n, 4, PATCH, PATCH).
-
-    0 brightness, 2.5 radii around it   1 the same on the flattened lung
-    2 the mirrored spot of the other lung   3 fixed-size anatomical context
-    """
-    x, y, r = (np.array([c[i] for c in cands], np.float32)[:, None, None] for i in (1, 2, 3))
-    t = np.linspace(-1, 1, PATCH, dtype=np.float32)
-    v, u = np.meshgrid(t, t, indexing="ij")
-    mid = (ctx.box[0] + ctx.box[1]) / 2
-    out = np.zeros((len(cands), 4, PATCH, PATCH), np.float32)
-    blur = {s: (cv2.GaussianBlur(ctx.gray, (0, 0), 0.11 * s * 1.414 * 1.2 + 0.3),
-                cv2.GaussianBlur(ctx.norm, (0, 0), 0.11 * s * 1.414 * 1.2 + 0.3)) for s in SIGMAS}
-    wide = cv2.GaussianBlur(ctx.norm + 1.5 * (ctx.zone > 0), (0, 0), 3.5)
-
-    def grab(img, px, py):
-        return cv2.remap(img, px.astype(np.float32), py.astype(np.float32), cv2.INTER_LINEAR,
-                         borderMode=cv2.BORDER_REPLICATE)
-
-    for i in range(len(cands)):
-        s = min(SIGMAS, key=lambda q: abs(q * 1.414 - r[i, 0, 0]))
-        g, n = blur[s]
-        px, py = x[i] + 2.5 * r[i] * u, y[i] + 2.5 * r[i] * v
-        out[i, 0], out[i, 1], out[i, 2] = grab(g, px, py), grab(n, px, py), grab(n, 2 * mid - px, py)
-        out[i, 3] = grab(wide, x[i] + CONTEXT * u, y[i] + CONTEXT * v)
-    return out

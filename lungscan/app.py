@@ -159,7 +159,7 @@ class Window(QMainWindow):
         centre = Qt.AlignmentFlag.AlignHCenter
         v.addWidget(label("Open a chest X-ray to begin", "emptyTitle"), 0, centre)
         v.addSpacing(4)
-        v.addWidget(label("LungScan outlines the suspected tumour, measures it and grades its size against the lungs.", "muted"), 0, centre)
+        v.addWidget(label("LungScan finds the suspected tumour, outlines it, and grades its size against the lungs.", "muted"), 0, centre)
         v.addSpacing(16)
         v.addWidget(button("Open X-ray", self.choose, "primary"), 0, centre)
         v.addSpacing(6)
@@ -241,7 +241,7 @@ class Window(QMainWindow):
         self.show_enhanced.toggled.connect(lambda: self.show_image(False))
         b.addStretch()
         self.mark_btn = button("Mark a tumour", self._marking, checkable=True,
-                               tip="Drag a circle over a suspicious spot, or click it. The algorithm finds its border.")
+                               tip="Drag a circle over a suspicious spot, or click it. The app finds its border.")
         b.addWidget(self.mark_btn)
         b.addWidget(button("Fit", self.viewer.fit, tip="Show the whole X-ray. Scroll to zoom."))
         rv.addWidget(bar)
@@ -463,18 +463,21 @@ class Window(QMainWindow):
         a = self.analysis
         m = engine.measure(a)
         found = [l for l in a.lesions if l.included]
-        self.severity.setText(m.severity if found else "No tumour marked")
+        clear = bool(a.detection and not a.detection.suspicious)
+        self.severity.setText(m.severity if found else "No tumour found" if clear else "No tumour marked")
         self.severity.setStyleSheet(f"color: {theme.SEVERITY[m.severity]}; font-size: {34 if found else 24}px;")
         if found:
             where = found[0].location if len(found) == 1 else f"{len(found)} regions"
-            self.summary.setText(f"{where}. Covers {m.ratio:.2f}% of the lung area.")
+            other = " Tuberculosis and other diseases can look the same." if any(l.source == "auto" for l in found) else ""
+            self.summary.setText(f"{where}. Covers {m.ratio:.2f}% of the lung area.{other}")
         elif a.lesions:
-            self.summary.setText("Nothing stood out clearly. Tick a region below to measure it, or mark one yourself.")
+            self.summary.setText("Nothing strong enough to report. The regions below are weak hints; tick one to measure it."
+                                 if clear else "Tick a region below to measure it, or mark one yourself.")
         else:
-            self.summary.setText("The algorithm found no suspicious region.")
+            self.summary.setText("The AI found no suspicious region. Small or hidden tumours can still be missed.")
         notes = list(a.warnings)
         if any(l.weak for l in found):
-            notes.append("No clear tumour edge at the spot you marked. This result relies on your marking.")
+            notes.append("The AI sees nothing tumour-like at the spot you marked. This result relies on your marking.")
         self.warning.setText("\n".join(notes))
         self.warning.setVisible(bool(notes))
         self.gauge.set_ratio(m.ratio)
@@ -510,7 +513,7 @@ class Window(QMainWindow):
             h.addWidget(box, 1)
             if l.source == "auto":
                 s = label(f"score {l.score * 100:.0f}", "muted")
-                s.setToolTip("How tumour-like the shape and contrast are, from 0 to 100. This is not a probability of cancer.")
+                s.setToolTip("How tumour-like the AI finds this spot, from 0 to 100. This is not a probability of cancer.")
                 h.addWidget(s)
             else:
                 h.addWidget(button("Remove", lambda _=False, l=l: self._remove(l), "remove"))

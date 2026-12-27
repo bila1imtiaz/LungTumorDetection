@@ -7,7 +7,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from lungscan import engine, nodules, report
+from lungscan import engine, report
 
 SAMPLE = sorted((ROOT / "samples").glob("*.png"))[0]
 
@@ -116,10 +116,32 @@ def test_report_is_written(analysis, tmp_path):
     assert (tmp_path / "r.pdf").read_bytes().startswith(b"%PDF")
 
 
-def test_ranker_prefers_an_obvious_tumour():
+def test_finds_an_obvious_tumour():
     a = engine.analyse(engine.load(ROOT / "samples" / "case-2.png"))
-    assert a.lesions[0].included and a.lesions[0].score > 0.7
-    h, w = a.lung.shape
+    assert a.detection.suspicious and a.lesions[0].included
     x, y = a.lesions[0].points.mean(0)
-    same = engine.outline_at(a, x, y, 0.036 * w)
-    assert same.score > 0.3 and not same.weak
+    assert abs(x - 244) < 40 and abs(y - 580) < 40
+    assert not engine.outline_at(a, x, y, 35).weak
+
+
+def test_healthy_lungs_are_reported_clear():
+    a = engine.analyse(engine.load(ROOT / "samples" / "case-5.png"))
+    assert not a.detection.suspicious and engine.measure(a).severity == "None"
+
+
+def test_resolution_and_brightness_do_not_change_the_answer():
+    g = engine.load(ROOT / "samples" / "case-2.png").gray
+    for v in (cv2.resize(g, (2200, 2200), interpolation=cv2.INTER_CUBIC), cv2.convertScaleAbs(g, alpha=0.7, beta=30)):
+        a = engine.analyse(engine.XRay(v, "t"))
+        assert a.detection.suspicious
+        assert abs(a.lesions[0].points[:, 0].mean() / v.shape[1] - 244 / 1024) < 0.04
+
+
+def test_unusual_images_give_a_warning_or_error():
+    rng = np.random.default_rng(1)
+    noise = cv2.GaussianBlur(rng.integers(0, 255, (900, 900), np.uint8), (0, 0), 6)
+    try:
+        a = engine.analyse(engine.XRay(cv2.normalize(noise, None, 0, 255, cv2.NORM_MINMAX), "noise"))
+    except engine.ImageError:
+        return
+    assert a.warnings

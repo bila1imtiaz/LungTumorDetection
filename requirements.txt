@@ -3,3 +3,4 @@ opencv-python-headless
 PySide6-Essentials
 reportlab
 pydicom
+onnxruntime

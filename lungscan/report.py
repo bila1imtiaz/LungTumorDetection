@@ -63,7 +63,7 @@ def save(path: str, a: engine.Analysis) -> None:
                        ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
                        ("VALIGN", (0, 0), (-1, -1), "TOP")])
     found = [l for l in a.lesions if l.included]
-    title = f"{m.severity} ({m.ratio:.2f} % of lung area)" if found else "No tumour marked"
+    title = f"{m.severity} ({m.ratio:.2f} % of lung area)" if found else "No tumour found"
     pics = Table([[_picture(a.xray.gray, None, ""), _picture(a.xray.gray, a, SEVERITY[m.severity])],
                   [Paragraph("X-ray as opened", small), Paragraph("Lung outline and tumour outline", small)]],
                  colWidths=[84.5 * mm] * 2, hAlign="LEFT")
@@ -79,13 +79,14 @@ def save(path: str, a: engine.Analysis) -> None:
         story += [Paragraph("Marked regions", h2), Table(
             [[Paragraph(f"{i}. {l.location}", base),
               Paragraph(f"{engine.measure(a, [l]).ratio:.2f} % of lung area", base),
-              Paragraph("Found automatically" if l.source == "auto" else ("Marked by the user" + (", no clear edge" if l.weak else "")), base)]
+              Paragraph("Found automatically" if l.source == "auto" else ("Marked by the user" + (", not confirmed by the AI" if l.weak else "")), base)]
              for i, l in enumerate(found, 1)], colWidths=[60 * mm, 55 * mm, 54 * mm], style=grid, hAlign="LEFT")]
     story += [Paragraph("Severity scale", h2),
               Paragraph(f"Initial: below {engine.MODERATE_FROM:g} %. Moderate: {engine.MODERATE_FROM:g} % to {engine.SEVERE_FROM:g} %. "
                         f"Severe: {engine.SEVERE_FROM:g} % or more of the lung area.", base),
               Spacer(1, 10),
               Paragraph("Student project for digital image processing. This is not a medical device and its result is not a "
-                        "diagnosis. The severity scale describes size on the X-ray only; it is not a cancer stage.", small)]
+                        "diagnosis. Tuberculosis and other lung diseases can be flagged as a tumour, and tumours can be "
+                        "missed. The severity scale describes size on the X-ray only; it is not a cancer stage.", small)]
     SimpleDocTemplate(path, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=16 * mm, bottomMargin=14 * mm,
                       title="LungScan report", author="LungScan").build(story)

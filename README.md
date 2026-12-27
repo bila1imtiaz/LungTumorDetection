@@ -2,8 +2,9 @@
 
 ![LungScan analysing one X-ray](docs/demo.gif)
 
-Desktop application that outlines a suspected lung tumour on a chest X-ray, measures it, and grades it
-Initial, Moderate or Severe. It uses classical digital image processing and decision trees, with no neural network, and works offline.
+Desktop application that finds a suspected lung tumour on a chest X-ray, outlines and measures it, and grades it
+Initial, Moderate or Severe. A neural network finds the tumour; classical digital image processing segments the lungs,
+traces the outline and does the measuring. It works offline on an ordinary laptop.
 
 ## Run it
 
@@ -22,8 +23,8 @@ To build a standalone Windows app in `dist/LungScan`:
 
 1. Open an X-ray (PNG, JPG, BMP, TIFF, DICOM), drop one on the window, or pick a sample.
 2. Read the severity, tumour area, perimeter, lung area and ratio on the right.
-3. If the algorithm picked the wrong spot, tick another region, or press **Mark a tumour** and drag a circle over it.
-   The algorithm then finds the exact border.
+3. If the AI picked the wrong spot, tick another region, or press **Mark a tumour** and drag a circle over it.
+   The app then finds the border.
 4. **How it works** shows every processing step for the open X-ray. **Save PDF report** exports the result.
 
 Area and perimeter are in pixels, because ordinary image files do not store physical size. DICOM files usually do, so
@@ -33,16 +34,15 @@ they also give cm² and mm.
 
 | Step | Technique |
 |---|---|
-| Contrast enhancement | CLAHE |
+| Contrast enhancement (display) | CLAHE |
 | Lung segmentation | The 7 most similar of 35 reference X-rays are aligned (affine ECC, then DIS optical flow) and their lung masks averaged |
-| Background removal | Local mean and standard deviation (lung pixels only), then the normal brightness ramp at the lung border is subtracted |
-| Tumour search | Difference of Gaussians at 7 sizes |
-| Outline | Closed minimum-cost path in polar coordinates, by dynamic programming |
-| Ranking | About 240 measurements per candidate (size, contrast, roundness, edge-direction histograms, ring profiles, the mirrored spot of the other lung, surrounding anatomy), scored by boosted decision trees |
+| Finding tumours | RAD-DINO, a vision transformer pre-trained on chest X-rays, reads the lung region; a small convolutional head trained for this project gives a tumour map, a size estimate and a yes/no score |
+| Outline | Closed minimum-cost path in polar coordinates around each finding, by dynamic programming |
 | Measurement | Area = pixels inside the outline. Perimeter = length of the outline. Ratio = tumour area / lung area |
 
-There is no neural network, but the decision trees are a classical machine learning method: their questions and
-thresholds were learned from 663 training X-rays (`tools/calibrate.py`). Every other step is a fixed algorithm.
+The head was trained on 2,122 X-rays (1,095 with outlined tumours, 1,027 without) from ChestX-ray14, PadChest and Open-I.
+X-rays that also occur in a test set were removed. The reporting level was set by cross-validation on training data so
+that about 10 % of X-rays without a tumour are flagged.
 
 ## Severity scale
 
@@ -57,38 +57,48 @@ and one third above 4.16 %, rounded to 1 % and 4 %. The scale describes size on 
 
 ## Accuracy
 
-Unless noted, measured on X-rays that were not used for calibration: 101 with tumours and 64 healthy
-(`tools/evaluate.py`).
+All numbers are from X-rays that were not used for training. "Marked correctly" means that the X-ray was flagged and the
+strongest finding lies on a real tumour.
 
-| Test | Result |
+| Test set | Tumour / no tumour | Tumour X-rays flagged | Marked correctly | X-rays without tumour wrongly flagged |
+|---|---|---|---|---|
+| JSRT, Japan (no JSRT X-ray was used in training) | 149 / 93 | 70 % | 61 % | 8 % |
+| PadChest and Open-I, Spain and USA | 92 / 79 | 80 % | 71 % | 11 % |
+| ChestX-Det, USA | 101 / 64 | 86 % | 61 % | 12 % |
+
+| Measuring (ChestX-Det) | Result |
 |---|---|
+| Fully automatic: severity equals the radiologists' | 51 % |
+| **Tumour marked by the user:** severity equals the radiologists' | 96 % (90 % with a carelessly drawn circle) |
+| Outline overlap (IoU), median: automatic / marked by the user | 0.55 / 0.77 |
 | Lung area overlap (Dice), leave-one-out on 35 X-rays with reference masks | 0.965 |
-| **Marked by the user:** severity equals the radiologists' | 96 % (90 % with a carelessly drawn circle) |
-| Marked by the user: outline overlap (IoU), median | 0.77 (0.64 with a carelessly drawn circle) |
-| **Fully automatic:** first suggestion is a real tumour | 37 % (49 % for larger tumours) |
-| Fully automatic: a real tumour is among the 3 suggestions | 50 % (67 % for larger tumours) |
-| Fully automatic: X-rays with a tumour that are flagged | 78 % (sometimes at the wrong spot) |
-| Fully automatic: healthy X-rays wrongly flagged | 38 % |
-| Fully automatic: outline overlap (IoU) when the tumour is found, median | 0.56 |
-| Fully automatic: severity equals the radiologists' | 37 % |
 
-The first version ranked candidates with a 16-feature formula. On the same X-rays it scored 31 % (first suggestion),
-46 % (top 3), 63 % (flagged), 27 % (wrongly flagged) and 26 % (severity). With 101 cases, differences of a few points
-can be chance.
+The earlier version without a neural network flagged 43 % of the JSRT tumour X-rays and wrongly flagged 33 % of the
+others.
 
-"Larger" means a diameter of at least 4.7 % of the image width. The marked-by-user tests simulate the circle from the
-radiologists' outline. Automatic detection is a suggestion to check, not an answer: ribs, vessels and the heart border
-can look like tumours. The five samples come from the same test X-rays and were chosen for demonstration, so they look
-better than average. In "Tricky case" the first suggestion is wrong and the real tumour is the second one.
+What this means in use:
+
+- **A clear result does not rule out a tumour.** Up to 3 in 10 tumour X-rays are missed.
+- **Other diseases can be flagged.** In a check on 35 Montgomery County X-rays, 11 of 15 with tuberculosis were flagged
+  as a tumour, and none of the 20 healthy ones. The app cannot tell a tumour from an infection.
+- It is made for frontal X-rays of adults. Children's X-rays are not covered.
+- The marked-by-user tests simulate the circle from the radiologists' outline.
+- The five samples come from the ChestX-Det test set and were chosen for demonstration. In "Tricky case" the first
+  suggestion is wrong and the real tumour is the third one.
 
 This is a student project, not a medical device. Do not use it for diagnosis.
 
-## Data
+## Data and models
 
-- ChestX-Det (Deepwise AI Lab): radiologist outlines on NIH ChestX-ray14 images, provided by the NIH Clinical Center.
+- [RAD-DINO](https://huggingface.co/microsoft/rad-dino), Microsoft, MIT licence. Shared for research, not for clinical
+  use. This project uses the 8-bit ONNX version by onnx-community.
+- [NODE21](https://zenodo.org/records/5548363), CC BY-NC-ND 4.0: tumour positions on JSRT, PadChest, ChestX-ray14 and
+  Open-I X-rays. Because of this licence the trained head is for non-commercial use.
+- [ChestX-Det](https://github.com/Deepwise-AILab/ChestX-Det-Dataset), Deepwise AI Lab: radiologist outlines on
+  ChestX-ray14 images, provided by the NIH Clinical Center.
 - Montgomery County chest X-ray set, U.S. National Library of Medicine: reference lung masks.
 
 ## Files
 
-`lungscan/` is the application (`lungs.py`, `nodules.py`, `ranking.py` and `engine.py` hold the algorithm), `samples/` the demo
-X-rays, `tests/` the automated tests and `tools/` calibration and evaluation.
+`lungscan/` is the application (`detector.py` finds, `lungs.py` and `nodules.py` segment and outline, `engine.py` measures),
+`samples/` the demo X-rays, `tests/` the automated tests and `tools/evaluate.py` the ChestX-Det evaluation.
