@@ -68,7 +68,7 @@ strongest finding lies on a real tumour.
 
 | Measuring (ChestX-Det) | Result |
 |---|---|
-| Fully automatic: severity equals the radiologists' | 51 % |
+| Fully automatic: severity equals the radiologists' | 47 % |
 | **Tumour marked by the user:** severity equals the radiologists' | 96 % (90 % with a carelessly drawn circle) |
 | Outline overlap (IoU), median: automatic / marked by the user | 0.55 / 0.77 |
 | Lung area overlap (Dice), leave-one-out on 35 X-rays with reference masks | 0.965 |
@@ -81,7 +81,11 @@ What this means in use:
 - **A clear result does not rule out a tumour.** Up to 3 in 10 tumour X-rays are missed.
 - **Other diseases can be flagged.** In a check on 35 Montgomery County X-rays, 11 of 15 with tuberculosis were flagged
   as a tumour, and none of the 20 healthy ones. The app cannot tell a tumour from an infection.
-- It is made for frontal X-rays of adults. Children's X-rays are not covered.
+- **It is made for frontal X-rays of adults.** The app warns when an X-ray looks like a child's. On patients not used to
+  build this check, it warned on 150 of 157 X-rays of children up to 10 and on 4 of 639 X-rays of adults. Teenagers are
+  mostly not recognised. Pneumonia in children is often flagged as a tumour.
+- **Marks outside the lung outline are shown but not graded.** They can be the heart or a tumour behind it. In the tests
+  above, 15 of 20 such marks were real tumours, so the app asks the user to check them.
 - The marked-by-user tests simulate the circle from the radiologists' outline.
 - The five samples come from the ChestX-Det test set and were chosen for demonstration. In "Tricky case" the first
   suggestion is wrong and the real tumour is the third one.
@@ -96,6 +100,8 @@ This is a student project, not a medical device. Do not use it for diagnosis.
   Open-I X-rays. Because of this licence the trained head is for non-commercial use.
 - [ChestX-Det](https://github.com/Deepwise-AILab/ChestX-Det-Dataset), Deepwise AI Lab: radiologist outlines on
   ChestX-ray14 images, provided by the NIH Clinical Center.
+- [Chest X-Ray Images (Pneumonia)](https://data.mendeley.com/datasets/rscbjbr9sj), Kermany et al., CC BY 4.0, and the ages
+  listed with ChestX-ray14: used only for the check for children's X-rays.
 - Montgomery County chest X-ray set, U.S. National Library of Medicine: reference lung masks.
 
 ## Files

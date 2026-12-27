@@ -38,6 +38,7 @@ class Detection:
     view: np.ndarray              # what the network sees, uint8
     box: tuple[float, float, float]
     unusual: bool                 # unlike the chest X-rays the network was trained on
+    child: bool                   # looks like the X-ray of a child
 
 
 @lru_cache(maxsize=1)
@@ -123,6 +124,8 @@ def detect(gray: np.ndarray, lung: np.ndarray) -> Detection:
     odds = 0.5 * np.sort(logit, axis=None)[-3:].mean() + 0.5 * float(overall[0])
     findings = [Finding(float(_sigmoid(v - lv["region"])), x / k, y / k, r / k)
                 for v, x, y, r in _peaks(logit, size, box)]
-    far = float((((summary[0] - lv["typical"]) / lv["spread"]) ** 2).mean())
+    offset = (summary[0] - lv["typical"]) / lv["spread"]
+    far = float((offset ** 2).mean())
+    child = float(offset @ lv["child_weights"] + lv["child_bias"]) > 0
     return Detection(bool(odds > lv["image"]), float(_sigmoid(odds - lv["image"])), findings, _sigmoid(logit - lv["region"]).astype(np.float32),
-                     (view * 255).astype(np.uint8), tuple(v / k for v in box), far > float(lv["far"]))
+                     (view * 255).astype(np.uint8), tuple(v / k for v in box), far > float(lv["far"]), child)

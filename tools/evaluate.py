@@ -29,7 +29,7 @@ def one(job):
     truth = [engine.Lesion(np.array(p, np.float32).reshape(-1, 2), 1, "") for s, p in
              zip(record["syms"], record["polygons"]) if s in ("Mass", "Nodule")]
     masks = [engine.lesion_mask(shape, [t]) for t in truth]
-    row = dict(file=record["file_name"], truth=len(truth), flagged=any(l.included for l in a.lesions),
+    row = dict(file=record["file_name"], truth=len(truth), flagged=a.detection.suspicious,
                auto=engine.measure(a).severity, true=engine.measure(a, truth).severity,
                true_ratio=engine.measure(a, truth).ratio, rank=None, top_iou=0.0, guided=[], guided_severity=None,
                score=a.lesions[0].score if a.lesions else 0)

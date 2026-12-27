@@ -124,6 +124,28 @@ def test_finds_an_obvious_tumour():
     assert not engine.outline_at(a, x, y, 35).weak
 
 
+def test_regions_outside_the_lungs_are_not_ticked_by_the_app(monkeypatch):
+    x = engine.load(ROOT / "samples" / "case-2.png")
+    detect = engine.detector.detect
+
+    def on_the_heart(gray, lung):
+        d = detect(gray, lung)
+        d.findings = [engine.detector.Finding(0.9, 500, 560, 30)]
+        return d
+    monkeypatch.setattr(engine.detector, "detect", on_the_heart)
+    a = engine.analyse(x)
+    assert a.lesions[0].outside and not a.lesions[0].included
+    assert a.to_check == a.lesions and a.lesions[0].location == "Outside the lung outline"
+    assert engine.measure(a).severity == "None"
+    a.lesions[0].included = True                      # the user can still choose it
+    assert engine.measure(a).ratio > 0 and not a.to_check
+
+
+def test_adult_samples_do_not_warn_about_a_child():
+    for f in sorted((ROOT / "samples").glob("case-*.png")):
+        assert not engine.analyse(engine.load(f)).warnings, f.name
+
+
 def test_healthy_lungs_are_reported_clear():
     a = engine.analyse(engine.load(ROOT / "samples" / "case-5.png"))
     assert not a.detection.suspicious and engine.measure(a).severity == "None"

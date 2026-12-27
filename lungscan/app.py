@@ -464,12 +464,17 @@ class Window(QMainWindow):
         m = engine.measure(a)
         found = [l for l in a.lesions if l.included]
         clear = bool(a.detection and not a.detection.suspicious)
-        self.severity.setText(m.severity if found else "No tumour found" if clear else "No tumour marked")
+        check = a.to_check
+        self.severity.setText(m.severity if found else "No tumour found" if clear
+                              else f"Check {len(check)} region{'s' * (len(check) > 1)}" if check else "No tumour marked")
         self.severity.setStyleSheet(f"color: {theme.SEVERITY[m.severity]}; font-size: {34 if found else 24}px;")
         if found:
             where = found[0].location if len(found) == 1 else f"{len(found)} regions"
             other = " Tuberculosis and other diseases can look the same." if any(l.source == "auto" for l in found) else ""
             self.summary.setText(f"{where}. Covers {m.ratio:.2f}% of the lung area.{other}")
+        elif check:
+            self.summary.setText("The AI marked a spot outside the lung outline. It may be the heart, or a tumour behind it. "
+                                 "Tick it below to measure it.")
         elif a.lesions:
             self.summary.setText("Nothing strong enough to report. The regions below are weak hints; tick one to measure it."
                                  if clear else "Tick a region below to measure it, or mark one yourself.")
@@ -478,6 +483,8 @@ class Window(QMainWindow):
         notes = list(a.warnings)
         if any(l.weak for l in found):
             notes.append("The AI sees nothing tumour-like at the spot you marked. This result relies on your marking.")
+        if any(l.outside for l in found):
+            notes.append("A ticked region lies outside the lung outline. It may be the heart.")
         self.warning.setText("\n".join(notes))
         self.warning.setVisible(bool(notes))
         self.gauge.set_ratio(m.ratio)

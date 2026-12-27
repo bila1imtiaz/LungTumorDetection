@@ -63,7 +63,8 @@ def save(path: str, a: engine.Analysis) -> None:
                        ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
                        ("VALIGN", (0, 0), (-1, -1), "TOP")])
     found = [l for l in a.lesions if l.included]
-    title = f"{m.severity} ({m.ratio:.2f} % of lung area)" if found else "No tumour found"
+    title = f"{m.severity} ({m.ratio:.2f} % of lung area)" if found else "Not graded: check the suspicious spot outside the lungs" if a.to_check \
+        else "No tumour found" if not (a.detection and a.detection.suspicious) else "No region measured"
     pics = Table([[_picture(a.xray.gray, None, ""), _picture(a.xray.gray, a, SEVERITY[m.severity])],
                   [Paragraph("X-ray as opened", small), Paragraph("Lung outline and tumour outline", small)]],
                  colWidths=[84.5 * mm] * 2, hAlign="LEFT")
@@ -71,7 +72,7 @@ def save(path: str, a: engine.Analysis) -> None:
     story = [
         Paragraph("LungScan report", h1),
         Paragraph(f"{escape(a.xray.name)}, analysed {datetime.now():%d %B %Y, %H:%M}", small),
-        Spacer(1, 8), Paragraph(title, sev), Spacer(1, 6), pics,
+        Spacer(1, 8), Paragraph(title, sev), *[Paragraph(escape(w), base) for w in a.warnings], Spacer(1, 6), pics,
         Paragraph("Measurements", h2),
         Table([[Paragraph(k, base), Paragraph(v, base)] for k, v in rows(m)], colWidths=[60 * mm, 109 * mm], style=grid, hAlign="LEFT"),
     ]

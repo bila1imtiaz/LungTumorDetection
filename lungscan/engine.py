@@ -24,6 +24,8 @@ SHOW_FROM = 0.15
 
 # Hand-marked spots where the tumour map stays below this get a caution.
 WEAK_MARK = 0.05
+# A region with less than this share of its area inside the lungs counts as outside.
+OUTSIDE_BELOW = 0.10
 
 
 class ImageError(Exception):
@@ -45,6 +47,7 @@ class Lesion:
     side: str = ""
     zone: str = ""
     included: bool = True
+    outside: bool = False         # not on the lungs: the heart, or a tumour hidden behind it
 
     @property
     def weak(self) -> bool:
@@ -52,7 +55,7 @@ class Lesion:
 
     @property
     def location(self) -> str:
-        return f"{self.side} lung, {self.zone} zone"
+        return "Outside the lung outline" if self.outside else f"{self.side} lung, {self.zone} zone"
 
 
 @dataclass
@@ -75,6 +78,13 @@ class Analysis:
     detection: detector.Detection | None = None
     lesions: list[Lesion] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+
+    @property
+    def to_check(self) -> list[Lesion]:
+        """Strong findings that were not ticked because they lie outside the lungs."""
+        if not (self.detection and self.detection.suspicious) or any(l.included for l in self.lesions):
+            return []
+        return [l for i, l in enumerate(self.lesions) if l.source == "auto" and l.outside and (i == 0 or l.score >= 0.5)]
 
 
 # ------------------------------------------------------------------ loading
@@ -148,7 +158,10 @@ def _lesion(a: Analysis, pts: np.ndarray, score: float, source: str) -> Lesion:
     h, w = a.lung.shape
     full = pts * (w / nodules.D, h / nodules.D)
     full = np.clip(full, 0, (w - 1, h - 1)).astype(np.float32)
-    return Lesion(full, score, source, *_locate(a, full))
+    lesion = Lesion(full, score, source, *_locate(a, full))
+    inside = a.lung[lesion_mask((h, w), [lesion]) > 0]
+    lesion.outside = inside.size > 0 and float((inside > 0).mean()) < OUTSIDE_BELOW
+    return lesion
 
 
 def _outline(a: Analysis, x: float, y: float, radius: float) -> np.ndarray:
@@ -168,7 +181,9 @@ def analyse(xray: XRay, progress: Callable[[str], None] = lambda s: None) -> Ana
     a = Analysis(xray, lung, nodules.Context(xray.gray, lung))
     progress("Searching for tumours")
     a.detection = d = detector.detect(xray.gray, lung)
-    if d.unusual:
+    if d.child:
+        a.warnings.append("This looks like a child's X-ray. LungScan is made for adults, so do not rely on the result.")
+    elif d.unusual:
         a.warnings.append("This image does not look like a standard adult chest X-ray. Do not rely on the result.")
     if parts < 2:
         a.warnings.append("Only one lung was found, so the lung area may be too small.")
@@ -177,7 +192,7 @@ def analyse(xray: XRay, progress: Callable[[str], None] = lambda s: None) -> Ana
         reported = d.suspicious and (i == 0 or f.score >= 0.5)
         if reported or f.score >= SHOW_FROM:
             a.lesions.append(_lesion(a, _outline(a, f.x, f.y, f.radius), f.score, "auto"))
-            a.lesions[-1].included = reported
+            a.lesions[-1].included = reported and not a.lesions[-1].outside
     return a
 
 
