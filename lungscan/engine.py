@@ -47,6 +47,7 @@ class Lesion:
     side: str = ""
     zone: str = ""
     included: bool = True
+    hint: bool = False            # too weak to report; hidden until the user asks for it
     outside: bool = False         # not on the lungs: the heart, or a tumour hidden behind it
 
     @property
@@ -84,7 +85,7 @@ class Analysis:
         """Strong findings that were not ticked because they lie outside the lungs."""
         if not (self.detection and self.detection.suspicious) or any(l.included for l in self.lesions):
             return []
-        return [l for i, l in enumerate(self.lesions) if l.source == "auto" and l.outside and (i == 0 or l.score >= 0.5)]
+        return [l for l in self.lesions if l.source == "auto" and l.outside and not l.hint]
 
 
 # ------------------------------------------------------------------ loading
@@ -193,6 +194,7 @@ def analyse(xray: XRay, progress: Callable[[str], None] = lambda s: None) -> Ana
         if reported or f.score >= SHOW_FROM:
             a.lesions.append(_lesion(a, _outline(a, f.x, f.y, f.radius), f.score, "auto"))
             a.lesions[-1].included = reported and not a.lesions[-1].outside
+            a.lesions[-1].hint = not reported
     return a
 
 

@@ -369,6 +369,7 @@ class Window(QMainWindow):
         if number != self.job:
             return
         self.analysis = a
+        self.hints_shown = False
         sample = self._pending or {}
         self.expert = [np.array(p, np.float32) for p in sample.get("outlines", [])]
         self.file_label.setText(sample.get("title") or a.xray.name)
@@ -450,7 +451,7 @@ class Window(QMainWindow):
             self.viewer.add_outline(path, theme.LUNG, 1.5)
         if self.show_tumour.isChecked():
             colour = theme.SEVERITY[engine.measure(a).severity]
-            for l in a.lesions:
+            for l in self._visible():
                 if l.included:
                     self.viewer.add_outline(outline_path(l.points), colour, 2.5, fill=True)
                 else:
@@ -458,6 +459,13 @@ class Window(QMainWindow):
         if self.show_expert.isChecked():
             for p in self.expert:
                 self.viewer.add_outline(outline_path(p), theme.EXPERT, 2, dashed=True)
+
+    def _visible(self) -> list[engine.Lesion]:
+        return [l for l in self.analysis.lesions if l.included or not l.hint or self.hints_shown]
+
+    def _show_hints(self):
+        self.hints_shown = not self.hints_shown
+        self.refresh()
 
     def refresh(self, rebuild: bool = True):
         a = self.analysis
@@ -475,9 +483,8 @@ class Window(QMainWindow):
         elif check:
             self.summary.setText("The AI marked a spot outside the lung outline. It may be the heart, or a tumour behind it. "
                                  "Tick it below to measure it.")
-        elif a.lesions:
-            self.summary.setText("Nothing strong enough to report. The regions below are weak hints; tick one to measure it."
-                                 if clear else "Tick a region below to measure it, or mark one yourself.")
+        elif not clear:
+            self.summary.setText("Tick a region below to measure it, or mark one yourself.")
         else:
             self.summary.setText("The AI found no suspicious region. Small or hidden tumours can still be missed.")
         notes = list(a.warnings)
@@ -509,8 +516,9 @@ class Window(QMainWindow):
     def _list_regions(self):
         a = self.analysis
         clear(self.regions)
-        self.regions_note.setText("Only ticked regions are measured." if a.lesions else "None found.")
-        for l in a.lesions:
+        shown = self._visible()
+        self.regions_note.setText("Only ticked regions are measured." if shown else "None found.")
+        for l in shown:
             row = QWidget()
             h = QHBoxLayout(row)
             h.setContentsMargins(0, 3, 0, 3)
@@ -525,6 +533,12 @@ class Window(QMainWindow):
             else:
                 h.addWidget(button("Remove", lambda _=False, l=l: self._remove(l), "remove"))
             self.regions.addWidget(row)
+        hints = sum(l.hint for l in a.lesions)
+        if hints:
+            text = "Hide weak hints" if self.hints_shown else f"Show {hints} weak hint{'s' * (hints > 1)}"
+            more = button(text, self._show_hints, "remove",
+                          tip="Spots the AI looked at but found too weak to report. Most of them are not tumours.")
+            self.regions.addWidget(more, 0, Qt.AlignmentFlag.AlignLeft)
 
 
 def main():

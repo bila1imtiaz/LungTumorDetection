@@ -141,6 +141,19 @@ def test_regions_outside_the_lungs_are_not_ticked_by_the_app(monkeypatch):
     assert engine.measure(a).ratio > 0 and not a.to_check
 
 
+def test_weak_spots_are_hints_until_the_user_ticks_them(monkeypatch):
+    detect = engine.detector.detect
+
+    def weak(gray, lung):
+        d = detect(gray, lung)
+        d.suspicious, d.findings = False, [engine.detector.Finding(0.3, 244, 580, 30)]
+        return d
+    monkeypatch.setattr(engine.detector, "detect", weak)
+    a = engine.analyse(engine.load(ROOT / "samples" / "case-2.png"))
+    assert a.lesions[0].hint and not a.lesions[0].included and not a.to_check
+    assert engine.measure(a).severity == "None"
+
+
 def test_adult_samples_do_not_warn_about_a_child():
     for f in sorted((ROOT / "samples").glob("case-*.png")):
         assert not engine.analyse(engine.load(f)).warnings, f.name
