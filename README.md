@@ -2,6 +2,8 @@
 
 ![LungScan analysing one X-ray](docs/demo.gif)
 
+[Watch the full video](docs/demo.mp4)
+
 Desktop application that finds a suspected lung tumour on a chest X-ray, outlines and measures it, and grades it
 Initial, Moderate or Severe. A neural network finds the tumour; classical digital image processing segments the lungs,
 traces the outline and does the measuring. It works offline on an ordinary laptop.
@@ -28,7 +30,7 @@ To build a standalone Windows app in `dist/LungScan`:
    The app then finds the border. **Show weak hints** lists spots that were too weak to report.
 4. **AI heatmap** colours what the AI finds tumour-like. **Brightness**, **Invert** and **Ruler** help to look closer;
    **Reset** undoes them.
-5. **How it works** shows every processing step for the open X-ray, **About the AI** the test results and limits.
+5. **How it works** shows every processing step for the open X-ray, **About the AI** the test results.
    **Save PDF report** exports the result.
 
 Keys: PgUp and PgDn for the next X-ray, H heatmap, T tumour outline, I invert, Esc move tool, F11 full screen.

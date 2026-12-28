@@ -338,9 +338,6 @@ class Window(QMainWindow):
         self.regions.setSpacing(2)
         v.addLayout(self.regions)
         v.addStretch()
-        v.addSpacing(12)
-        v.addWidget(label("Student project, not a medical device. The grade describes size on the X-ray, "
-                          "not a cancer stage.", "muted", True))
         scroll.setWidget(body)
         outer.addWidget(scroll)
         return side
@@ -667,15 +664,14 @@ class Window(QMainWindow):
         self.score_line.setText(f"AI score {a.detection.score * 100:.0f} of 100, analysed in {self.current.seconds:.1f} s")
         if found:
             where = found[0].location if len(found) == 1 else f"{len(found)} regions"
-            other = " Tuberculosis and other diseases can look the same." if any(l.source == "auto" for l in found) else ""
-            self.summary.setText(f"{where}. Covers {m.ratio:.2f}% of the lung area.{other}")
+            self.summary.setText(f"{where}. Covers {m.ratio:.2f}% of the lung area.")
         elif check:
             self.summary.setText("The AI marked a spot outside the lung outline. It may be the heart, or a tumour behind it. "
                                  "Tick it below to measure it.")
         elif not clear:
             self.summary.setText("Tick a region below to measure it, or mark one yourself.")
         else:
-            self.summary.setText("The AI found no suspicious region. Small or hidden tumours can still be missed.")
+            self.summary.setText("The AI found no suspicious region.")
         notes = list(a.warnings)
         if any(l.weak for l in found):
             notes.append("The AI sees nothing tumour-like at the spot you marked. This result relies on your marking.")

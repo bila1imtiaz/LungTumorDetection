@@ -103,10 +103,8 @@ def save(path: str, a: engine.Analysis, details: dict[str, str] | None = None) -
         story += [Paragraph("Comment", h2), Paragraph(escape(comment).replace("\n", "<br/>"), base)]
 
     def footer(canvas, _):
-        p = Paragraph("Student project for digital image processing. This is not a medical device and its result is not a "
-                      "diagnosis. Tuberculosis and other lung diseases can be flagged as a tumour, and tumours can be "
-                      "missed. The severity scale describes size on the X-ray only; it is not a cancer stage.", small)
+        p = Paragraph("For research and demonstration use, not for diagnosis.", small)
         p.wrap(174 * mm, 30 * mm)
         p.drawOn(canvas, 18 * mm, 10 * mm)
-    SimpleDocTemplate(path, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=14 * mm, bottomMargin=27 * mm,
+    SimpleDocTemplate(path, pagesize=A4, leftMargin=18 * mm, rightMargin=18 * mm, topMargin=14 * mm, bottomMargin=19 * mm,
                       title="LungScan report", author="LungScan").build(story, onFirstPage=footer, onLaterPages=footer)

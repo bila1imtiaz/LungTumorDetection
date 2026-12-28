@@ -183,9 +183,9 @@ def analyse(xray: XRay, progress: Callable[[str], None] = lambda s: None) -> Ana
     progress("Searching for tumours")
     a.detection = d = detector.detect(xray.gray, lung)
     if d.child:
-        a.warnings.append("This looks like a child's X-ray. LungScan is made for adults, so do not rely on the result.")
+        a.warnings.append("This looks like a child's X-ray. LungScan is made for adults.")
     elif d.unusual:
-        a.warnings.append("This image does not look like a standard adult chest X-ray. Do not rely on the result.")
+        a.warnings.append("This image does not look like a standard adult chest X-ray.")
     if parts < 2:
         a.warnings.append("Only one lung was found, so the lung area may be too small.")
     progress("Measuring")
