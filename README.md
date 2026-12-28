@@ -21,11 +21,17 @@ To build a standalone Windows app in `dist/LungScan`:
 
 ## Use it
 
-1. Open an X-ray (PNG, JPG, BMP, TIFF, DICOM), drop one on the window, or pick a sample.
+1. Open one or more X-rays (PNG, JPG, BMP, TIFF, DICOM), drop files or a folder on the window, or pick a sample. Several
+   X-rays appear in a worklist, the most suspicious first. **Export CSV** saves the results as a table.
 2. Read the severity, tumour area, perimeter, lung area and ratio on the right.
 3. If the AI picked the wrong spot, tick another region, or press **Mark a tumour** and drag a circle over it.
    The app then finds the border. **Show weak hints** lists spots that were too weak to report.
-4. **How it works** shows every processing step for the open X-ray. **Save PDF report** exports the result.
+4. **AI heatmap** colours what the AI finds tumour-like. **Brightness**, **Invert** and **Ruler** help to look closer;
+   **Reset** undoes them.
+5. **How it works** shows every processing step for the open X-ray, **About the AI** the test results and limits.
+   **Save PDF report** exports the result.
+
+Keys: PgUp and PgDn for the next X-ray, H heatmap, T tumour outline, I invert, Esc move tool, F11 full screen.
 
 Area and perimeter are in pixels, because ordinary image files do not store physical size. DICOM files usually do, so
 they also give cm² and mm.

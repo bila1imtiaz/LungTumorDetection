@@ -58,6 +58,12 @@ def _levels() -> dict:
         return {k: z[k] for k in z.files}
 
 
+def prepare() -> None:
+    """Load the networks ahead of the first X-ray."""
+    _sessions()
+    _levels()
+
+
 def lung_box(lung: np.ndarray) -> tuple[float, float, float]:
     """Square (x, y, side) around both lungs with a small margin."""
     ys, xs = np.where(lung)

@@ -6,8 +6,9 @@ import math
 import cv2
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QGraphicsEllipseItem, QGraphicsPathItem, QGraphicsScene, QGraphicsView, QWidget
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap, QTransform
+from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsItem, QGraphicsLineItem, QGraphicsPathItem, QGraphicsPixmapItem,
+                               QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView, QLabel, QPushButton, QWidget)
 
 from . import engine, theme
 
@@ -15,11 +16,38 @@ from . import engine, theme
 def to_pixmap(img: np.ndarray) -> QPixmap:
     img = np.ascontiguousarray(img)
     h, w = img.shape[:2]
-    if img.ndim == 2:
+    if img.ndim == 3 and img.shape[2] == 4:
+        q = QImage(img.data, w, h, 4 * w, QImage.Format.Format_RGBA8888)
+    elif img.ndim == 2:
         q = QImage(img.data, w, h, w, QImage.Format.Format_Grayscale8)
     else:
         q = QImage(img.data, w, h, 3 * w, QImage.Format.Format_RGB888)
     return QPixmap.fromImage(q.copy())
+
+
+def label(text: str = "", name: str = "", wrap: bool = False) -> QLabel:
+    w = QLabel(text)
+    w.setObjectName(name)
+    w.setWordWrap(wrap)
+    return w
+
+
+def button(text: str, slot=None, name: str = "", checkable: bool = False, tip: str = "") -> QPushButton:
+    b = QPushButton(text)
+    b.setObjectName(name)
+    b.setCheckable(checkable)
+    b.setToolTip(tip)
+    if slot:
+        (b.toggled if checkable else b.clicked).connect(slot)
+    return b
+
+
+def clear(layout):
+    while layout.count():
+        item = layout.takeAt(0)
+        if item.widget():
+            item.widget().hide()
+            item.widget().deleteLater()
 
 
 def outline_path(points: np.ndarray) -> QPainterPath:
@@ -31,8 +59,12 @@ def outline_path(points: np.ndarray) -> QPainterPath:
 
 
 class Viewer(QGraphicsView):
+    """The X-ray with its overlays. The left mouse button does what the current tool says."""
     marked = Signal(float, float, float)          # x, y, radius (0 = plain click)
-    dropped = Signal(str)
+    dropped = Signal(list)
+    adjusted = Signal(float, float)               # mouse movement while the brightness tool is on
+    CURSORS = {"move": Qt.CursorShape.ArrowCursor, "mark": Qt.CursorShape.CrossCursor,
+               "ruler": Qt.CursorShape.CrossCursor, "light": Qt.CursorShape.SizeAllCursor}
 
     def __init__(self):
         super().__init__()
@@ -41,15 +73,19 @@ class Viewer(QGraphicsView):
         self.setBackgroundBrush(QColor(theme.VIEW))
         self.setFrameShape(QGraphicsView.Shape.NoFrame)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)      # the corner text stays put
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
-        self.viewport().setCursor(Qt.CursorShape.ArrowCursor)
         self.setAcceptDrops(True)
         self._pix = self.scene().addPixmap(QPixmap())
         self._pix.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
         self._overlays: list = []
-        self._marking, self._start, self._circle, self._fitted = False, None, None, True
+        self._rulers: list = []
+        self._start = self._item = self._last = None
+        self._fitted = True
+        self.mm_per_px: tuple[float, float] | None = None
+        self.notes = ("", "")                     # top left, bottom left
+        self.set_tool("move")
 
     # -- content
     def set_image(self, img: np.ndarray, refit: bool = True):
@@ -63,10 +99,14 @@ class Viewer(QGraphicsView):
             self.scene().removeItem(o)
         self._overlays.clear()
 
-    def add_outline(self, path: QPainterPath, colour: str, width: float = 2, dashed: bool = False, fill: bool = False):
-        item = QGraphicsPathItem(path)
+    def _pen(self, colour: str, width: float) -> QPen:
         pen = QPen(QColor(colour), width)
         pen.setCosmetic(True)
+        return pen
+
+    def add_outline(self, path: QPainterPath, colour: str, width: float = 2, dashed: bool = False, fill: bool = False):
+        item = QGraphicsPathItem(path)
+        pen = self._pen(colour, width)
         if dashed:
             pen.setDashPattern([4, 3])
         item.setPen(pen)
@@ -77,10 +117,65 @@ class Viewer(QGraphicsView):
         self.scene().addItem(item)
         self._overlays.append(item)
 
+    def add_heat(self, rgba: np.ndarray):
+        item = QGraphicsPixmapItem(to_pixmap(rgba))
+        item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        item.setScale(self._pix.boundingRect().width() / rgba.shape[1])
+        self.scene().addItem(item)
+        self._overlays.append(item)
+
+    def _text(self, text: str, x: float, y: float, colour: str) -> QGraphicsSimpleTextItem:
+        t = QGraphicsSimpleTextItem(text)
+        font = QFont("Segoe UI")
+        font.setPixelSize(14)
+        font.setWeight(QFont.Weight.DemiBold)
+        t.setFont(font)
+        t.setBrush(QColor(colour))
+        t.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+        t.setPos(x, y)
+        t.setZValue(5)
+        self.scene().addItem(t)
+        return t
+
+    def add_tag(self, text: str, x: float, y: float, colour: str):
+        t = self._text(text, x, y, colour)
+        t.setTransform(QTransform.fromTranslate(6, -10))      # screen pixels, whatever the zoom
+        self._overlays.append(t)
+
+    def clear_rulers(self):
+        for o in self._rulers:
+            self.scene().removeItem(o)
+        self._rulers.clear()
+
+    def drawForeground(self, p, rect):
+        p.save()
+        p.resetTransform()
+        font = QFont("Segoe UI")
+        font.setPixelSize(12)
+        p.setFont(font)
+        p.setPen(QColor(theme.IDLE))
+        area = QRectF(self.viewport().rect()).adjusted(12, 10, -12, -10)
+        zoom = f"Zoom {self.transform().m11() * self.devicePixelRatioF() * 100:.0f} %"
+        for place, text in ((Qt.AlignmentFlag.AlignTop, self.notes[0]),
+                            (Qt.AlignmentFlag.AlignBottom, zoom + ("\n" + self.notes[1] if self.notes[1] else ""))):
+            if text:
+                flags = place | Qt.AlignmentFlag.AlignLeft
+                p.fillRect(p.boundingRect(area, flags, text).adjusted(-6, -3, 6, 3), QColor(11, 12, 13, 190))
+                p.drawText(area, flags, text)
+        p.restore()
+
     # -- view
     def fit(self):
         self._fitted = True
         self.fitInView(self._pix, Qt.AspectRatioMode.KeepAspectRatio)
+
+    def look_at(self, points: np.ndarray):
+        """Zoom to a region, with room around it."""
+        (x0, y0), (x1, y1) = points.min(0), points.max(0)
+        m = max(x1 - x0, y1 - y0, 0.08 * self.sceneRect().width())
+        self._fitted = False
+        self.fitInView(QRectF(float(x0 - m), float(y0 - m), float(x1 - x0 + 2 * m), float(y1 - y0 + 2 * m)),
+                       Qt.AspectRatioMode.KeepAspectRatio)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -96,44 +191,74 @@ class Viewer(QGraphicsView):
     def wheelEvent(self, e):
         self.zoom(1.0015 ** e.angleDelta().y())
 
-    # -- marking a tumour by hand
-    def set_marking(self, on: bool):
-        self._marking = on
-        self.setDragMode(QGraphicsView.DragMode.NoDrag if on else QGraphicsView.DragMode.ScrollHandDrag)
-        self.viewport().setCursor(Qt.CursorShape.CrossCursor if on else Qt.CursorShape.ArrowCursor)
+    # -- tools
+    def set_tool(self, tool: str):
+        self.tool = tool
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag if tool == "move" else QGraphicsView.DragMode.NoDrag)
+        self.viewport().setCursor(self.CURSORS[tool])
 
     def mousePressEvent(self, e):
-        if self._marking and e.button() == Qt.MouseButton.LeftButton:
-            p = self.mapToScene(e.position().toPoint())
-            if self.sceneRect().contains(p):
-                self._start = p
-                self._circle = QGraphicsEllipseItem()
-                pen = QPen(QColor(theme.TEXT), 1.5, Qt.PenStyle.DashLine)
-                pen.setCosmetic(True)
-                self._circle.setPen(pen)
-                self.scene().addItem(self._circle)
+        if self.tool == "move" or e.button() != Qt.MouseButton.LeftButton:
+            super().mousePressEvent(e)
             return
-        super().mousePressEvent(e)
+        if self.tool == "light":
+            self._last = e.position()
+            return
+        p = self.mapToScene(e.position().toPoint())
+        if not self.sceneRect().contains(p):
+            return
+        self._start = p
+        if self.tool == "mark":
+            self._item = QGraphicsEllipseItem()
+            pen = self._pen(theme.TEXT, 1.5)
+            pen.setStyle(Qt.PenStyle.DashLine)
+        else:
+            self._item = QGraphicsLineItem()
+            pen = self._pen(theme.RULER, 2)
+        self._item.setPen(pen)
+        self.scene().addItem(self._item)
 
-    def _radius(self, e) -> float:
-        d = self.mapToScene(e.position().toPoint()) - self._start
-        return math.hypot(d.x(), d.y())
+    def _offset(self, e) -> QPointF:
+        return self.mapToScene(e.position().toPoint()) - self._start
 
     def mouseMoveEvent(self, e):
-        if self._start is not None:
-            r = self._radius(e)
-            self._circle.setRect(QRectF(self._start.x() - r, self._start.y() - r, 2 * r, 2 * r))
-            return
-        super().mouseMoveEvent(e)
+        if self._last is not None:
+            d = e.position() - self._last
+            self._last = e.position()
+            self.adjusted.emit(d.x(), d.y())
+        elif self._start is not None:
+            d, s = self._offset(e), self._start
+            if isinstance(self._item, QGraphicsEllipseItem):
+                r = math.hypot(d.x(), d.y())
+                self._item.setRect(QRectF(s.x() - r, s.y() - r, 2 * r, 2 * r))
+            else:
+                self._item.setLine(s.x(), s.y(), s.x() + d.x(), s.y() + d.y())
+        else:
+            super().mouseMoveEvent(e)
+
+    def length_text(self, dx: float, dy: float) -> str:
+        if self.mm_per_px:
+            return f"{math.hypot(dx * self.mm_per_px[1], dy * self.mm_per_px[0]):.1f} mm"
+        return f"{math.hypot(dx, dy):.0f} px"
 
     def mouseReleaseEvent(self, e):
-        if self._start is not None:
-            r, p = self._radius(e), self._start
-            self.scene().removeItem(self._circle)
-            self._start = self._circle = None
-            self.marked.emit(p.x(), p.y(), r)
-            return
-        super().mouseReleaseEvent(e)
+        if self._last is not None:
+            self._last = None
+        elif self._start is not None:
+            d, s, item = self._offset(e), self._start, self._item
+            self._start = self._item = None
+            if isinstance(item, QGraphicsEllipseItem):
+                self.scene().removeItem(item)
+                self.marked.emit(s.x(), s.y(), math.hypot(d.x(), d.y()))
+            elif math.hypot(d.x(), d.y()) * self.transform().m11() < 4:      # a click, not a line
+                self.scene().removeItem(item)
+            else:
+                item.setLine(s.x(), s.y(), s.x() + d.x(), s.y() + d.y())
+                gap = 6 / self.transform().m11()
+                self._rulers += [item, self._text(self.length_text(d.x(), d.y()), s.x() + d.x() + gap, s.y() + d.y() + gap, theme.RULER)]
+        else:
+            super().mouseReleaseEvent(e)
+            self.viewport().setCursor(self.CURSORS[self.tool])
 
     # -- drag and drop
     def dragEnterEvent(self, e):
@@ -144,7 +269,7 @@ class Viewer(QGraphicsView):
         e.acceptProposedAction()
 
     def dropEvent(self, e):
-        self.dropped.emit(e.mimeData().urls()[0].toLocalFile())
+        self.dropped.emit([u.toLocalFile() for u in e.mimeData().urls()])
 
 
 class Gauge(QWidget):

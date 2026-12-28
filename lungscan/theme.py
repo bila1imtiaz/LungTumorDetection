@@ -5,7 +5,7 @@ CHECK = (Path(__file__).parent / "assets" / "check.png").as_posix()
 BG, PANEL, RAISED, LINE = "#17191C", "#1F2226", "#2A2E33", "#363B41"
 VIEW = "#0B0C0D"
 TEXT, MUTED = "#ECEAE5", "#A3A6AA"
-LUNG, EXPERT, IDLE = "#5EC4D6", "#F4F1EA", "#D0D2D4"
+LUNG, EXPERT, IDLE, RULER = "#5EC4D6", "#F4F1EA", "#D0D2D4", "#F2E27A"
 SEVERITY = {"None": "#A3A6AA", "Initial": "#6CC08B", "Moderate": "#F2AA3C", "Severe": "#EE6A55"}
 
 QSS = f"""
@@ -38,6 +38,21 @@ QPushButton#sample {{ background: {PANEL}; padding: 0; text-align: left; }}
 QPushButton#sample:hover, QPushButton#sample:focus {{ border-color: {LUNG}; }}
 QPushButton#remove {{ background: transparent; border: none; color: {MUTED}; padding: 4px 6px; }}
 QPushButton#remove:hover {{ color: {TEXT}; }}
+#list {{ background: {PANEL}; border-right: 1px solid {LINE}; }}
+#listBody {{ background: {PANEL}; }}
+QPushButton#study {{ background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 0; text-align: left; }}
+QPushButton#study:hover {{ background: {RAISED}; }}
+QPushButton#study:focus {{ border-color: {LINE}; }}
+QPushButton#study:checked {{ background: {RAISED}; border-color: {LUNG}; }}
+QPushButton#tool {{ background: transparent; border: 1px solid transparent; padding: 5px 8px; color: {MUTED}; }}
+QPushButton#tool:hover {{ color: {TEXT}; background: {RAISED}; }}
+QPushButton#tool:checked {{ color: {TEXT}; background: #24444C; border-color: {LUNG}; }}
+QPushButton#tool:disabled {{ color: #6B6F74; }}
+QLineEdit, QPlainTextEdit {{ background: {BG}; border: 1px solid {LINE}; border-radius: 6px; padding: 6px 8px; selection-background-color: #24444C; }}
+QLineEdit:focus, QPlainTextEdit:focus {{ border-color: {LUNG}; }}
+QDialog {{ background: {PANEL}; }}
+#cellHead {{ color: {MUTED}; border-bottom: 1px solid {LINE}; padding: 6px 0; }}
+#cell {{ border-bottom: 1px solid {LINE}; padding: 6px 0; }}
 QCheckBox {{ spacing: 8px; }}
 QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid #6B6F74; border-radius: 4px; background: {BG}; }}
 QCheckBox::indicator:hover, QCheckBox::indicator:focus {{ border-color: {LUNG}; }}

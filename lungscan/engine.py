@@ -248,6 +248,30 @@ def measure(a: Analysis, lesions: list[Lesion] | None = None) -> Measurement:
     return out
 
 
+def longest(a: Analysis, l: Lesion) -> tuple[float, float | None]:
+    """Longest straight distance across a region in pixels, and in mm when the file says how large a pixel is."""
+    hull = cv2.convexHull(l.points.astype(np.float32))[:, 0]
+
+    def span(p):
+        return float(np.linalg.norm(p[:, None] - p[None], axis=2).max())
+    if not a.xray.mm_per_px:
+        return span(hull), None
+    ry, rx = a.xray.mm_per_px
+    return span(hull), span(hull * (rx, ry))
+
+
+def headline(a: Analysis) -> tuple[str, str]:
+    """(result in a few words, severity)"""
+    m = measure(a)
+    if any(l.included for l in a.lesions):
+        return m.severity, m.severity
+    if a.to_check:
+        return f"Check {len(a.to_check)} region{'s' * (len(a.to_check) > 1)}", "None"
+    if a.detection and not a.detection.suspicious:
+        return "No tumour found", "None"
+    return "No tumour marked", "None"
+
+
 def _smooth(c: np.ndarray, k: int = 5) -> np.ndarray:
     if len(c) < 3 * k:
         return c
@@ -258,6 +282,27 @@ def _smooth(c: np.ndarray, k: int = 5) -> np.ndarray:
 # ------------------------------------------------------------------ pictures
 def enhanced(gray: np.ndarray) -> np.ndarray:
     return cv2.createCLAHE(2.5, (8, 8)).apply(gray)
+
+
+def adjusted(gray: np.ndarray, contrast: float = 1.0, brightness: float = 0.0, invert: bool = False) -> np.ndarray:
+    """Display only: contrast around mid-grey, brightness in grey levels, negative."""
+    lut = np.clip((np.arange(256) - 127.5) * contrast + 127.5 + brightness, 0, 255)
+    return cv2.LUT(gray, (255 - lut if invert else lut).round().astype(np.uint8))
+
+
+def heat_overlay(a: Analysis, size: int = 640) -> np.ndarray:
+    """The AI tumour map as an RGBA picture with the X-ray's proportions; clear where the AI sees nothing."""
+    h, w = a.lung.shape
+    k = size / max(h, w)
+    out = (max(round(w * k), 1), max(round(h * k), 1))
+    x, y, side = a.detection.box
+    n = detector.GRID
+    cell = side / n
+    m = np.float32([[cell * k, 0, (x + cell / 2) * k], [0, cell * k, (y + cell / 2) * k]])
+    hot = cv2.warpAffine(a.detection.heat, m, out, flags=cv2.INTER_CUBIC).clip(0, 1)
+    rgb = cv2.cvtColor(cv2.applyColorMap((hot * 255).astype(np.uint8), cv2.COLORMAP_INFERNO), cv2.COLOR_BGR2RGB)
+    alpha = (np.clip((hot - 0.12) / 0.4, 0, 1) * 185).astype(np.uint8)
+    return np.dstack([rgb, alpha])
 
 
 def stages(a: Analysis) -> list[tuple[str, str, np.ndarray]]:
